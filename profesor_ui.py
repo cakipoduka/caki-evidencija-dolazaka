@@ -126,7 +126,9 @@ from pipeline_upisi import (
     PROGRAMI_NASTAVNIKA,
     je_admin_nastavnik,
     obrisi_termin_instrukcija,
+    isti_termini,            # 2.12.2026.: upozorenje na dupli upis
     smije_ispraviti_termin,
+    smije_obrisati_termin,   # 2.12.2026.: Zakazan termin profesor briše bilo kad
     uredi_termin_instrukcija,
     nastavnik_radi_program,
     nastavnici_aktivni,   # noqa: F401  (ostaje za ostale dijelove portala)
@@ -843,10 +845,13 @@ def _blok_ispravak_termina(sheet, nastavnik, moji_t, ima_status):
     radi admin (Caki/Neira), koji nema rok."""
     za_ispravak = [t for _, t in moji_t.iterrows() if smije_ispraviti_termin(t, nastavnik)[0]]
     if not za_ispravak:
-        st.caption(f"✏️ Ispravak termina moguć je {ROK_ISPRAVKA_SATI} h nakon upisa. "
+        st.caption(f"✏️ Ispravak i brisanje termina mogući su {ROK_ISPRAVKA_SATI} h nakon upisa "
+                   "(📅 zakazani termin možeš obrisati bilo kad, u Ugovorenim terminima). "
                    "Za stariji ispravak javite se adminu.")
         return
-    with st.expander(f"✏️ Ispravak upisanog termina ({len(za_ispravak)} u roku od {ROK_ISPRAVKA_SATI} h)"):
+    # 2.12.2026.: otvoreno odmah i „brisanje" u naslovu — prije je gumb bio skriven u zatvorenom bloku
+    with st.expander(f"✏️ Ispravak ili 🗑️ brisanje upisanog termina ({len(za_ispravak)} u roku od "
+                     f"{ROK_ISPRAVKA_SATI} h)", expanded=True):
         st.caption("Možete promijeniti sve podatke ili obrisati termin ako je krivo upisan. "
                    f"Nakon {ROK_ISPRAVKA_SATI} h ispravak radi admin.")
         opcije_i = {f"{str(t['datum'])[:10]} {str(t.get('vrijeme', '') or '')} · {t['ime_djeteta']} · "
@@ -922,6 +927,35 @@ def _blok_ispravak_termina(sheet, nastavnik, moji_t, ima_status):
                 st.rerun()
 
 
+def dupli_termini(df_instr: pd.DataFrame, nastavnik: str, ucenik_id, datum, vrijeme: str = "") -> pd.DataFrame:
+    """2.12.2026.: termini ISTOG profesora s istim učenikom na isti dan (i u isto vrijeme, ako je
+    zadano), bez otkazanih — za upozorenje prije spremanja novog termina.
+    Povod: 4.11.2026. Juran je upisan triput (Održan, pa Zakazan, pa opet Održan) jer obrazac nije
+    provjeravao postoji li termin već. Gledaju se samo vlastiti termini profesora: tuđe termine
+    profesor ionako ne vidi (privatnost), a dupli upis je uvijek upis istog profesora."""
+    if df_instr is None or df_instr.empty or "nastavnik" not in df_instr.columns:
+        return pd.DataFrame()
+    moji = df_instr[df_instr["nastavnik"].astype(str) == str(nastavnik)]
+    return isti_termini(moji, ucenik_id, datum, vrijeme or "")
+
+
+def poruka_duplikata(dupli: pd.DataFrame) -> str:
+    """Tekst upozorenja za postojeće termine istog dana (v. dupli_termini)."""
+    opisi = []
+    for _, t in dupli.iterrows():
+        st_ = str(t.get("status_termina", "") or "Održan")
+        oznaka = OZNAKE_STATUSA_TERMINA.get(st_, st_).split(" (")[0]
+        v = str(t.get("vrijeme", "") or "").strip()
+        opisi.append(f"{oznaka}{' u ' + v if v else ''} ({str(t.get('predmet', '') or '—')})")
+    tekst = "⚠️ Za ovog učenika taj dan već postoji termin: " + "; ".join(opisi) + "."
+    if (dupli.get("status_termina", pd.Series(dtype=str)).astype(str) == "Zakazan").any():
+        tekst += (" Ako je to taj isti sat, **ne upisuj novi** — označi zakazani desno u "
+                  "📅 Ugovoreni termini → „Što je bilo?”.")
+    else:
+        tekst += " Ako je to taj isti sat, ne upisuj ga ponovno."
+    return tekst
+
+
 def _obrazac_termina(sheet, nastavnik, smije_gotovinu, u, df_instr, ima_status):
     """➕ Upis termina za JEDNOG učenika (3.11.2026.: obrazac je na kartici učenika — učenik je centar)."""
     uid, ime = u["ucenik_id"], u["ime_djeteta"]
@@ -943,6 +977,14 @@ def _obrazac_termina(sheet, nastavnik, smije_gotovinu, u, df_instr, ima_status):
         vrijeme = c2.selectbox("Vrijeme", options=[""] + VREMENA_TERMINA,
                                format_func=lambda v: v or "—") if ima_status else ""
         duljina = c3.selectbox("Trajanje (min)", options=INSTRUKCIJE_TRAJANJA, index=1)
+        # 2.12.2026.: upozorenje na dupli upis. U obrascu se vrijednosti osvježe tek klikom na
+        # „Spremi", pa se upozorenje (i kvačica potvrde) pojavi nakon prvog klika za taj datum.
+        dupli = dupli_termini(df_instr, nastavnik, uid, datum, vrijeme)
+        potvrda_dupli = False
+        if not dupli.empty:
+            st.warning(poruka_duplikata(dupli))
+            potvrda_dupli = st.checkbox("Da, ovo je drugi, zaseban sat — svjesno ga upisujem",
+                                        key=f"dupli_ok_{st.session_state.get('pp_forma_n', 0)}")
         c4, c5 = st.columns(2)
         predmet = c4.selectbox("Predmet", options=INSTRUKCIJE_PREDMETI,
                                index=INSTRUKCIJE_PREDMETI.index(zadani_predmet) if zadani_predmet in INSTRUKCIJE_PREDMETI else 0)
@@ -975,6 +1017,9 @@ def _obrazac_termina(sheet, nastavnik, smije_gotovinu, u, df_instr, ima_status):
                 # prvo vidi konkretniju grešku (npr. "budući termin može biti samo Zakazan").
                 st.error("Označi oblik plaćanja (💵 Gotovina ili ❌ Nije plaćeno) — bez toga se sat "
                          "ne može spremiti.")
+            elif not dupli.empty and not potvrda_dupli:
+                st.error("Termin NIJE spremljen: taj dan već postoji termin s ovim učenikom (upozorenje gore). "
+                         "Ako je to drugi, zaseban sat, označi kvačicu potvrde i spremi ponovno.")
             else:
                 novi_id = dodaj_instrukciju_termin(
                     sheet, ucenik_id=uid, ime_djeteta=ime, nastavnik=nastavnik, datum=str(datum),
@@ -1017,7 +1062,23 @@ def _ugovoreni_termini(sheet, nastavnik, smije_gotovinu, moji_t):
                 # 21.10.2026.: i kod zakazanog termina plaćanje je obavezno kad sat postaje održan.
                 pl = st.radio("Plaćanje (obavezno)", PLACANJE_OPCIJE, horizontal=True, index=None,
                               key=f"zak_pl_{t['termin_id']}") if novi == "Održan" else None
-                if st.button("💾 Spremi", key=f"zak_s_{t['termin_id']}"):
+                b1, b2 = st.columns(2)
+                # 2.12.2026. (Cakijev zahtjev, varijanta B): krivo upisan zakazani termin profesor
+                # briše odmah, bez roka od 24 h — zakazani termin se ne naplaćuje.
+                if smije_obrisati_termin(t, nastavnik)[0]:
+                    with b2.popover("🗑️ Obriši (krivo upisan)"):
+                        st.caption("Termin se briše trajno. Koristi samo kad je krivo ili dvaput upisan — "
+                                   "ako je sat otkazan, odaberi to u „Što je bilo?”.")
+                        if st.button("Da, obriši", key=f"zak_del_{t['termin_id']}", type="primary"):
+                            try:
+                                obrisi_termin_instrukcija(sheet, t["termin_id"], nastavnik=nastavnik)
+                                _poruka("success", f"Obrisan zakazani termin: {t['ime_djeteta']}, "
+                                                   f"{_dan_datum(t['datum'])}.")
+                            except ValueError as e:
+                                _poruka("error", str(e))
+                            st.cache_data.clear()
+                            st.rerun()
+                if b1.button("💾 Spremi", key=f"zak_s_{t['termin_id']}"):
                     if novi == "Održan" and pl is None:
                         _poruka("error", "Označi oblik plaćanja (💵 Gotovina ili ❌ Nije plaćeno).")
                     else:
