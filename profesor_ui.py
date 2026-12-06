@@ -97,16 +97,19 @@ from pipeline_upisi import (
     BLOKOVI_TAB,
     blokovi_nastavnika,
     grupe_nastavnika_s_blokom,
-    slobodni_blokovi,
-    preuzmi_blok,
-    otpusti_blok,
-    datumi_grupe_upisa,      # 6.12.2026.: PRELOG 2027 — izmjenične nedjelje
+    datumi_grupe_upisa,      # 6.12.2026.: PRELOG 2027 — izmjenične nedjelje, raspored predmeta po datumu
+    KVOTE_BLOKOVA,
+    datumi_programa,
+    grupe_programa,
     kvote_programa,
-    mjesta_grupe,
-    preuzmi_mjesto,
-    program_ima_blokove,
-    stanje_kvota,
-    vrati_mjesto,
+    nastavnici_grupe,
+    oznaka_termina,
+    plan_programa,
+    preuzmi_dan,
+    stanje_kvota_programa,
+    tekst_nastavnika,
+    termini_programa,
+    vrati_dan,
     NAJAM_TAB,
     PROFILI_PROFESORA_TAB,
     UCIONICE_CENTRA,
@@ -297,7 +300,9 @@ def _kartica_dolasci(sheet, nastavnik):
     # 18.10.2026.: grupa je "moja" i kad nisam redovni nastavnik, ali toga dana držim blok u njoj
     # (višepredmetni termin, npr. PRELOG — v. kartica 🧩 Moji blokovi).
     s_blokom = grupe_nastavnika_s_blokom(_ucitaj(BLOKOVI_TAB), nastavnik, odabrani_datum)
-    je_moja = (redovni_stupac == nastavnik) | grupe_danas["grupa_id"].astype(str).isin(s_blokom)
+    # 6.12.2026.: … i kad sam na popisu "Profesori programa" (Grupe.nastavnici — PRELOG: više profesora)
+    na_popisu = grupe_danas.apply(lambda g: nastavnik in nastavnici_grupe(g), axis=1).astype(bool)
+    je_moja = (redovni_stupac == nastavnik) | grupe_danas["grupa_id"].astype(str).isin(s_blokom) | na_popisu
     moje_g, ostale_g = grupe_danas[je_moja], grupe_danas[~je_moja]
     nacin = st.radio("Sat", ["moje", "zamjena"], horizontal=True, key="dol_nacin",
                      format_func={"moje": f"⭐ Moje grupe ({len(moje_g)})",
@@ -1510,109 +1515,103 @@ def _razdoblja_i_praznici():
 
 
 def _kartica_blokovi(sheet, nastavnik):
-    """🧩 Blokovi — višepredmetni termini (npr. PRELOG: BIO/FIZ/KEM).
+    """🧩 Blokovi — višepredmetni programi (PRELOG: BIO/KEM/FIZ), 6.12.2026. po Cakijevoj skici.
 
-    6.12.2026. (PRELOG 2027): profesor SAM uzima prazno mjesto (datum × blok od 90 min) i bira predmet koji
-    drži. Grupa ima zadani popis datuma (izmjenične nedjelje, admin → 📆 Datumi termina). Aplikacija pazi na
-    kvotu predmeta u grupi i da profesor nije u isto vrijeme u drugoj grupi (pipeline: provjera_preuzimanja).
-    Mjesto koje je admin unaprijed odredio za neki predmet nudi se samo s tim predmetom.
-    Uzeti blok čini grupu "mojom" u ✅ Dolasci i kad nisam njezin redovni nastavnik (kao i prije)."""
-    st.caption("Termini s više predmeta (PRELOG: BIO, KEM, FIZ). Odaberite prazno mjesto i predmet koji držite — "
-               "aplikacija pazi da predmet ne prijeđe svoju kvotu i da niste u dvije grupe u isto vrijeme. "
-               "Uzeti blok se pojavi u ✅ Dolasci i 🏠 Danas.")
+    Profesor uzima DATUM za svoj predmet; aplikacija mu upiše po jedan blok u svakoj grupi programa
+    (seli se između učionica B i C). Jedan datum ima najviše 2 predmeta. Isti predmet istog datuma mogu
+    podijeliti dvojica po terminu (dva fizičara: jedan 12:00, drugi 16:00). Kvota se broji u datumima.
+    Vidi samo programe u kojima je na popisu "Profesori programa" (ili popis nije upisan)."""
+    st.caption("Odaberite datum i svoj predmet — dobit ćete po jedan blok od 90 min u svakoj grupi tog dana "
+               "(selite se između učionica, učenici ostaju). Jedan datum ima najviše dva predmeta. "
+               "Ako predmet dijelite s kolegom, uzmite samo svoj termin (12:00 ili 16:00).")
     df_b = _ucitaj(BLOKOVI_TAB)
     df_g = _ucitaj("Grupe")
-    razdoblja, _praznici = _razdoblja_i_praznici()
+    razdoblja, praznici = _razdoblja_i_praznici()
     predmeti_prof = {str(x).strip().upper() for x in predmeti_nastavnika(_ucitaj("Nastavnici"), nastavnik)}
     danas = sada_zagreb().date()
-    grupe = {str(g["grupa_id"]): g for _, g in df_g.iterrows()} if df_g is not None and not df_g.empty else {}
+    programi = []
+    for program in KVOTE_BLOKOVA:
+        grupe = grupe_programa(df_g, program)
+        dopusteni = {x for g in grupe for x in g["nastavnici"]}
+        if grupe and (not dopusteni or nastavnik in dopusteni):
+            programi.append((program, grupe))
+    if not programi:
+        st.info("Niste upisani ni u jedan višepredmetni program (admin → Profesori programa).")
+        return
 
-    def _naziv_grupe(gid):
-        g = grupe.get(gid, {})
-        uc = naziv_ucionice_centra(oznaka_ucionice(g.get("ucionica", ""))) if len(g) else ""
-        return (f"{g.get('program', gid)} · {g.get('dan', '')} {g.get('vrijeme', '')}" + (f" · {uc}" if uc else "")
-                if len(g) else gid)
+    planovi = {}
+    for program, grupe in programi:
+        datumi = datumi_programa(df_g, program, razdoblja, praznici)
+        planovi[program] = (grupe, datumi, plan_programa(df_b, grupe, datumi))
 
-    # ---- moji blokovi
-    moji = [b for b in blokovi_nastavnika(df_b, nastavnik) if b["datum"] and b["datum"] >= danas]
-    st.markdown(f"#### ⭐ Moji blokovi ({len(moji)})")
+    # ---- moji datumi
+    moji = [(program, d, pr, [t for t, v in po_t.items() if v == nastavnik])
+            for program, (_g, _dat, plan) in planovi.items() for d, dan in plan.items()
+            for pr, po_t in dan.items() if nastavnik in po_t.values() and d >= danas]
+    moji.sort(key=lambda x: x[1])
+    st.markdown(f"#### ⭐ Moji datumi ({len(moji)})")
     if not moji:
-        st.caption("Nemate uzetih blokova koji tek dolaze.")
-    for b in moji:
+        st.caption("Nemate uzetih datuma koji tek dolaze.")
+    for program, d, pr, termini_moji in moji:
+        grupe = planovi[program][0]
+        svi = termini_programa(grupe)
+        koji = "" if set(termini_moji) == set(svi) else " · samo " + ", ".join(oznaka_termina(t) for t in termini_moji)
         c1, c2 = st.columns([4, 1])
-        c1.markdown(f"**{b['datum']:%d.%m.%Y.}** ({DANI_U_TJEDNU[b['datum'].weekday()][:3]}) · {b['vrijeme']} · "
-                    f"**{b['predmet']}** · {_naziv_grupe(b['grupa_id'])}")
-        if c2.button("↩️ Vrati", key=f"blok_vrati_{b['blok_id']}",
-                     help="Mjesto i kvota predmeta postaju opet slobodni — dogovorite zamjenu s kolegom."):
+        c1.markdown(f"**{d:%d.%m.%Y.}** · **{pr}** · {program}{koji}")
+        if c2.button("↩️ Vrati", key=f"dan_vrati_{program}_{d}_{pr}",
+                     help="Datum i kvota predmeta postaju opet slobodni — dogovorite zamjenu s kolegom."):
             try:
-                vrati_mjesto(sheet, b["blok_id"], nastavnik)
-                _poruka("success", f"Vratili ste blok {b['datum']:%d.%m.} {b['vrijeme']}.")
+                vrati_dan(sheet, df_g, program, d, pr, nastavnik)
+                _poruka("success", f"Vratili ste {pr} {d:%d.%m.}.")
             except ValueError as e:
                 _poruka("warning", str(e))
             st.cache_data.clear()
             st.rerun()
 
-    # ---- grupe s blokovima
-    aktivne = [g for g in grupe.values() if str(g.get("aktivna", "")).strip().lower() == "da"
-               and program_ima_blokove(g.get("program"))]
-    if not aktivne:
-        st.info("Trenutno nema aktivnih grupa s više predmeta.")
-        return
-    st.markdown("#### 🗓️ Raspored po grupama")
-    for g in sorted(aktivne, key=lambda x: (str(x.get("program", "")), str(x.get("vrijeme", "")),
-                                            str(x.get("grupa_id", "")))):
-        gid, program = str(g["grupa_id"]), str(g.get("program", "")).strip().upper()
-        datumi = datumi_grupe_upisa(gid, razdoblja)
-        with st.expander(f"{_naziv_grupe(gid)}" + (f" — {len(datumi)} dolazaka" if datumi else "")):
+    # ---- po programu
+    for program, (grupe, datumi, plan) in planovi.items():
+        with st.expander(f"{program} — {len(datumi)} datuma · {len(grupe)} grupe"):
             if not datumi:
-                st.caption("Admin još nije upisao datume ove grupe (📆 Datumi termina).")
+                st.caption("Admin još nije upisao datume (📆 Datumi termina).")
                 continue
-            stanje = stanje_kvota(df_b, gid, program)
-            kol = st.columns(max(len(stanje), 1))
-            for k, (predmet, s) in zip(kol, stanje.items()):
-                k.metric(predmet, f"{s['rasporedjeno']} / {s['kvota']}",
-                         help=f"Uzeto {s['rasporedjeno']} od {s['kvota']} blokova (90 min).")
-            mjesta = mjesta_grupe(df_b, gid, datumi, g.get("vrijeme", ""))
-            if not mjesta:
-                st.warning("Vrijeme grupe nije ispravno upisano (treba npr. 12:00-15:15) — javite adminu.")
-                continue
-            # pregled: retci = datumi, stupci = blokovi
-            redovi = {}
-            for m in mjesta:
-                tekst = (f"{m['predmet']} · {m['nastavnik']}" if m["nastavnik"]
-                         else (f"🆓 ({m['predmet']})" if m["predmet"] else "🆓"))
-                redovi.setdefault(m["datum"], {})[f"{m['blok']}. {m['vrijeme']}"] = tekst
-            tablica = pd.DataFrame([{"Datum": f"{d:%d.%m.%Y.}" + (" ✔" if d < danas else ""), **v}
-                                    for d, v in sorted(redovi.items())])
-            st.dataframe(tablica, hide_index=True, width="stretch")
-
-            slobodna = [m for m in mjesta if not m["nastavnik"] and m["datum"] >= danas]
-            ostalo = {p_: s["ostalo"] for p_, s in stanje.items()}
+            stanje = stanje_kvota_programa(plan, program)
+            kol = st.columns(len(stanje) or 1)
+            for k, (pr, s_) in zip(kol, stanje.items()):
+                k.metric(pr, f"{s_['rasporedjeno']} / {s_['kvota']}", help="uzetih datuma / potrebno datuma")
+            st.dataframe(pd.DataFrame([{"Datum": f"{d:%d.%m.%Y.}" + (" ✔" if d < danas else ""),
+                                        **{f"Predmet {i + 1}": (f"{pr} · {tekst_nastavnika(dan[pr])}" if pr else "🆓")
+                                           for i, pr in enumerate((sorted(dan) + ["", ""])[:2])}}
+                                       for d, dan in plan.items()]), hide_index=True, width="stretch")
             moji_pred = [p_ for p_ in kvote_programa(program) if not predmeti_prof or p_ in predmeti_prof]
-            if not slobodna:
-                st.caption("Nema slobodnih mjesta.")
-                continue
             if not moji_pred:
                 st.caption("Vaši predmeti nisu u ovom programu.")
                 continue
-            f1, f2, f3 = st.columns([3, 1, 1])
-            izbor = f1.selectbox(
-                "Mjesto", slobodna, key=f"mj_{gid}",
-                format_func=lambda m: f"{m['datum']:%d.%m.%Y.} · {m['blok']}. blok {m['vrijeme']}"
-                                      + (f" (određeno: {m['predmet']})" if m["predmet"] else ""))
-            opcije = [izbor["predmet"]] if izbor["predmet"] else [p_ for p_ in moji_pred if ostalo.get(p_, 0) > 0]
-            opcije = [p_ for p_ in opcije if p_ in moji_pred]
-            if not opcije:
-                f2.caption("Kvote vaših predmeta su popunjene." if not izbor["predmet"]
-                           else f"Mjesto je za {izbor['predmet']}.")
+            buduci = [d for d in datumi if d >= danas]
+            if not buduci:
                 continue
-            predmet = f2.selectbox("Predmet", opcije, key=f"mjp_{gid}")
-            f3.write("")
-            if f3.button("🙋 Uzimam", key=f"mju_{gid}", type="primary"):
+            svi_t = termini_programa(grupe)
+            f1, f2, f3, f4 = st.columns([2, 1, 1, 1])
+            d_izbor = f1.selectbox("Datum", buduci, key=f"pd_{program}",
+                                   format_func=lambda d: f"{d:%d.%m.%Y.} · " + (" + ".join(
+                                       f"{pr} ({tekst_nastavnika(plan[d][pr])})" for pr in sorted(plan[d])) or "slobodno"))
+            dan = plan.get(d_izbor, {})
+            opcije = [p_ for p_ in moji_pred
+                      if (p_ in dan and "" in dan[p_].values())
+                      or (p_ not in dan and len(dan) < 2 and stanje[p_]["ostalo"] > 0)]
+            if not opcije:
+                f2.caption("Taj datum je popunjen za vaše predmete.")
+                continue
+            pr_izbor = f2.selectbox("Predmet", opcije, key=f"pdp_{program}")
+            slobodni_t = [t for t in svi_t if not dan.get(pr_izbor, {}).get(t)]
+            opcije_t = ([None] if len(slobodni_t) == len(svi_t) else []) + slobodni_t
+            t_izbor = f3.selectbox("Termin", opcije_t, key=f"pdt_{program}_{pr_izbor}",
+                                   format_func=lambda t: "oba termina" if t is None else f"samo {oznaka_termina(t)}")
+            f4.write("")
+            if f4.button("🙋 Uzimam", key=f"pdu_{program}", type="primary"):
                 try:
-                    preuzmi_mjesto(sheet, gid, program, izbor["datum"], izbor["blok"], izbor["vrijeme"],
-                                   predmet, nastavnik)
-                    _poruka("success", f"Uzeli ste {predmet} {izbor['datum']:%d.%m.} {izbor['vrijeme']}.")
+                    preuzmi_dan(sheet, df_g, program, datumi, d_izbor, pr_izbor, nastavnik,
+                                None if t_izbor is None else [t_izbor])
+                    _poruka("success", f"Uzeli ste {pr_izbor} {d_izbor:%d.%m.}.")
                 except ValueError as e:
                     _poruka("warning", str(e))
                 st.cache_data.clear()
