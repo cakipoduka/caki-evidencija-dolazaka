@@ -19,6 +19,7 @@ from pipeline_upisi import (
     lijepo_vrijeme,
     matura_kante,
     razdoblje_grupe_upisa,
+    datumi_grupe_upisa,
     razdoblje_kante_mature,
     u_datum,
     vrijeme_u_minute,
@@ -60,7 +61,9 @@ def moji_blokovi(df_grupe, df_raspored_matura, razdoblja: dict, praznici: dict, 
             od, do, _ = razdoblje_grupe_upisa(g, razdoblja, praznici)
             out.append({"izvor": "Upisi", "grupa_id": _tekst(g.get("grupa_id")), "dan": _tekst(g.get("dan")),
                         "vrijeme": lijepo_vrijeme(g.get("vrijeme")), "minute": vrijeme_u_minute(g.get("vrijeme")) or (0, 0),
-                        "naziv": _tekst(g.get("program")), "ucionica": _tekst(g.get("ucionica")), "od": od, "do": do})
+                        "naziv": _tekst(g.get("program")), "ucionica": _tekst(g.get("ucionica")), "od": od, "do": do,
+                        # 6.12.2026.: zadani popis datuma (PRELOG izmjenične nedjelje) — sat samo tada
+                        "datumi": datumi_grupe_upisa(g.get("grupa_id"), razdoblja)})
     for k in matura_kante(df_raspored_matura):
         if k["profesor"] != nastavnik:
             continue
@@ -91,7 +94,8 @@ def sati_na_datum(blokovi: list, d: date, praznici: dict) -> list:
     if d in (praznici or {}):
         return []
     dan = DANI_U_TJEDNU[d.weekday()]
-    res = [b for b in blokovi if b["dan"] == dan and blok_aktivan_na_datum({"datum_od": b["od"], "datum_do": b["do"]}, d)]
+    res = [b for b in blokovi if b["dan"] == dan and blok_aktivan_na_datum({"datum_od": b["od"], "datum_do": b["do"],
+                                                                              "datumi": b.get("datumi")}, d)]
     return sorted(res, key=lambda b: (b["minute"], b["naziv"]))
 
 
