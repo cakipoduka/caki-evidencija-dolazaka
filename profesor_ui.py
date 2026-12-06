@@ -104,6 +104,7 @@ from pipeline_upisi import (
     kvote_programa,
     nastavnici_grupe,
     oznaka_termina,
+    naziv_termina,
     plan_programa,
     preuzmi_dan,
     stanje_kvota_programa,
@@ -1521,9 +1522,9 @@ def _kartica_blokovi(sheet, nastavnik):
     (seli se između učionica B i C). Jedan datum ima najviše 2 predmeta. Isti predmet istog datuma mogu
     podijeliti dvojica po terminu (dva fizičara: jedan 12:00, drugi 16:00). Kvota se broji u datumima.
     Vidi samo programe u kojima je na popisu "Profesori programa" (ili popis nije upisan)."""
-    st.caption("Odaberite datum i svoj predmet — dobit ćete po jedan blok od 90 min u svakoj grupi tog dana "
+    st.caption("Odaberite datum i svoj predmet — dobit ćete po jedan sat od 90 min u svakoj grupi tog dana "
                "(selite se između učionica, učenici ostaju). Jedan datum ima najviše dva predmeta. "
-               "Ako predmet dijelite s kolegom, uzmite samo svoj termin (12:00 ili 16:00).")
+               "Ako predmet dijelite s kolegom, uzmite samo svoj blok (Blok 1 12:00-15:15 ili Blok 2 16:00-19:15).")
     df_b = _ucitaj(BLOKOVI_TAB)
     df_g = _ucitaj("Grupe")
     razdoblja, praznici = _razdoblja_i_praznici()
@@ -1555,7 +1556,7 @@ def _kartica_blokovi(sheet, nastavnik):
     for program, d, pr, termini_moji in moji:
         grupe = planovi[program][0]
         svi = termini_programa(grupe)
-        koji = "" if set(termini_moji) == set(svi) else " · samo " + ", ".join(oznaka_termina(t) for t in termini_moji)
+        koji = "" if set(termini_moji) == set(svi) else " · samo " + ", ".join(naziv_termina(t, svi) for t in termini_moji)
         c1, c2 = st.columns([4, 1])
         c1.markdown(f"**{d:%d.%m.%Y.}** · **{pr}** · {program}{koji}")
         if c2.button("↩️ Vrati", key=f"dan_vrati_{program}_{d}_{pr}",
@@ -1604,8 +1605,8 @@ def _kartica_blokovi(sheet, nastavnik):
             pr_izbor = f2.selectbox("Predmet", opcije, key=f"pdp_{program}")
             slobodni_t = [t for t in svi_t if not dan.get(pr_izbor, {}).get(t)]
             opcije_t = ([None] if len(slobodni_t) == len(svi_t) else []) + slobodni_t
-            t_izbor = f3.selectbox("Termin", opcije_t, key=f"pdt_{program}_{pr_izbor}",
-                                   format_func=lambda t: "oba termina" if t is None else f"samo {oznaka_termina(t)}")
+            t_izbor = f3.selectbox("Blok", opcije_t, key=f"pdt_{program}_{pr_izbor}",
+                                   format_func=lambda t: "oba bloka" if t is None else f"samo {naziv_termina(t, svi_t)}")
             f4.write("")
             if f4.button("🙋 Uzimam", key=f"pdu_{program}", type="primary"):
                 try:
